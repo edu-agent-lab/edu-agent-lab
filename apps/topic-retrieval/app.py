@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import streamlit as st
 
-from context_bundle import get_course_context, load_all_by_type
+from context_bundle import get_context_for_standards, load_all_by_type, single_course
 from data_loader import filter_by_slots, load_records, slot_options
-from generate import MATERIAL_TYPES, generate_material
+from generate import MATERIAL_TYPES, check_material, generate_material
 from llm_client import is_configured
+from search import load_embedding_index, search_standards
 
 TOP_K = 5
 
@@ -41,15 +42,7 @@ def load_by_type():
     return load_all_by_type()
 
 
-@st.cache_resource(show_spinner="임베딩 인덱스를 읽는 중...")
-def load_index():
-    """없으면 None. BM25만으로도 검색은 된다."""
-    from embedding_search import EmbeddingIndex
-
-    try:
-        return EmbeddingIndex()
-    except FileNotFoundError:
-        return None
+load_index = st.cache_resource(show_spinner="임베딩 인덱스를 읽는 중...")(load_embedding_index)
 
 
 records = load_standards()
@@ -100,16 +93,8 @@ if st.button("성취기준 검색", type="primary") and topic.strip():
         if elsewhere:
             st.info(f"'{subject}'는 {' · '.join(elsewhere)}에 있습니다.")
     else:
-        index = load_index()
         with st.spinner(f"후보 {len(scoped)}건에서 검색 중..."):
-            if index is None:
-                from keyword_search import keyword_search
-
-                hits = [(r, s) for r, s, _ in keyword_search(topic, scoped, top_k=TOP_K)]
-            else:
-                from hybrid_search import hybrid_search
-
-                hits = hybrid_search(topic, scoped, index, top_k=TOP_K)
+            hits = search_standards(topic, scoped, load_index(), top_k=TOP_K)
         st.session_state.hits = hits
         st.session_state.query = (school_level, subject, course, topic, len(scoped))
         st.session_state.pop("material", None)
@@ -120,7 +105,7 @@ if "hits" not in st.session_state:
 hits = st.session_state.hits
 q_level, q_subject, q_course, q_topic, n_scoped = st.session_state.query
 st.caption(
-    f"{q_level} · {q_subject}" + (f" · {q_course}" if q_course else "")
+    f"{q_level} · {q_subject}" + (f" · {q_course}" if q_course and q_course != q_subject else "")
     + f" · '{q_topic}' → 후보 {n_scoped}건"
 )
 
@@ -159,11 +144,12 @@ for rank, (record, score) in enumerate(hits, 1):
             picked.append(record)
 
 # --- 생성 ---------------------------------------------------------------
-# 성취기준을 찾은 뒤 그 course의 성격·목표·내용체계·교수학습을 꺼내 함께 넘긴다.
-# 검색이 아니라 조회다 (과목당 하나뿐이므로).
+# 고른 성취기준의 course마다 성격·목표·내용체계·교수학습을 꺼내 함께 넘긴다.
+# 검색이 아니라 조회다 (과목당 하나뿐이므로). 검색 1위가 아니라 고른 것 기준이어야
+# 과정을 "(전체)"로 두고 다른 과정의 성취기준을 골랐을 때 맥락이 어긋나지 않는다.
 
-ctx_course = q_course or hits[0][0].get("course")
-bundle = get_course_context(load_by_type(), q_level, q_subject, ctx_course)
+ctx_course = q_course or single_course(picked)
+bundle = get_context_for_standards(load_by_type(), q_level, q_subject, picked)
 
 st.divider()
 col_btn, col_info = st.columns([1, 3])
@@ -186,7 +172,7 @@ with col_info:
         )
 
 if go:
-    with st.spinner(f"{material_type}을 만드는 중..."):
+    with st.spinner(f"{material_type} 만드는 중... (30초 안팎)"):
         try:
             st.session_state.material = generate_material(
                 school_level=q_level,
@@ -197,11 +183,16 @@ if go:
                 standards=picked,
                 bundle=bundle,
             )
+            # 생성이 성공한 뒤에 바꾼다. 실패하면 화면에 남는 이전 자료와 짝이 맞아야 한다.
+            st.session_state.material_picked = picked
         except Exception as exc:
             st.error(f"생성에 실패했습니다: {exc}")
 
 if st.session_state.get("material"):
     st.divider()
+    problems = check_material(st.session_state.material, st.session_state.material_picked)
+    if problems:
+        st.warning("자동 점검: " + " / ".join(problems))
     st.markdown(st.session_state.material)
     st.download_button(
         "마크다운으로 저장",
@@ -214,7 +205,7 @@ if st.session_state.get("material"):
 
 if any(bundle.values()):
     st.divider()
-    with st.expander(f"교육과정 원문 — {ctx_course}"):
+    with st.expander(f"교육과정 원문 — {ctx_course or '선택한 과정들'}"):
         LABEL = {
             "purpose_goals": "성격 · 목표",
             "content_system": "내용 체계",

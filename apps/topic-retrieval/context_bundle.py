@@ -51,6 +51,27 @@ def get_course_context(by_type, school_level, subject, course):
     }
 
 
+def get_context_for_standards(by_type, school_level, subject, picked):
+    """선택한 성취기준들의 과정마다 맥락을 가져와 합친다 (같은 문서는 한 번만).
+
+    검색 1위의 과정이 아니라 **고른 성취기준의 과정**을 쓴다. 과정을 "(전체)"로 두고
+    1위와 다른 과정의 성취기준을 고르면 맥락이 어긋나기 때문이다.
+    """
+    merged = {}
+    for course in dict.fromkeys(r["course"] for r in picked):
+        for doc_type, docs in get_course_context(by_type, school_level, subject, course).items():
+            have = merged.setdefault(doc_type, [])
+            seen = {d["_id"] for d in have}
+            have += [d for d in docs if d["_id"] not in seen]
+    return merged
+
+
+def single_course(picked):
+    """고른 성취기준이 한 과정에서만 나왔으면 그 과정명, 여러 과정이면 None."""
+    courses = {r["course"] for r in picked}
+    return courses.pop() if len(courses) == 1 else None
+
+
 if __name__ == "__main__":
     # 간단 확인용: 검색 없이 course만 지정해서 나머지 3종이 잘 묶이는지 본다.
     by_type = load_all_by_type()

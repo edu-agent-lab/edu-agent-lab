@@ -8,27 +8,28 @@
 이유다 — 대화에서 뽑다가 틀리면 엉뚱한 학교급 성취기준으로 자료가 만들어지고 사용자는 그걸
 모른다. 대화가 맡는 건 주제 입력과 생성 후 수정("2차시로 줄여줘", "활동지를 더 쉽게")이다.
 
-**성취기준 선택은 LLM을 거치지 않는다.** 메시지에서 숫자만 읽는다("1, 3번" -> 1·3위).
-숫자가 없으면 새 주제로 보고 다시 검색한다.
+**성취기준 선택은 LLM을 거치지 않는다.** 번호를 고르는 말("1, 3번")에서 숫자만 읽는다
+(`search.parse_picks`). 그 밖의 말("3·1 운동")은 새 주제로 보고 다시 검색한다.
 
-**맥락은 선택한 성취기준의 과정으로 가져온다.** app.py는 검색 1위의 과정을 쓰는데, 과정을
-"(전체)"로 두면 1위와 다른 과정의 성취기준을 골랐을 때 맥락이 어긋난다. 여러 과정을 고르면
-과정별 맥락을 합친다.
+**맥락은 선택한 성취기준의 과정으로 가져온다** (`context_bundle.get_context_for_standards`).
+여러 과정을 고르면 과정별 맥락을 합친다.
+
+**생성·수정 결과는 매번 자동 점검한다** (`generate.check_material`) — 8개 항목이 다 있는지,
+고르지 않은 성취기준 코드를 인용하지 않았는지. 걸리면 경고만 하고 자료는 그대로 보여준다.
 """
 
 from __future__ import annotations
 
-import re
-
 import streamlit as st
 
-from context_bundle import get_course_context, load_all_by_type
+from context_bundle import get_context_for_standards, load_all_by_type, single_course
 from data_loader import filter_by_slots, load_records, slot_options
-from generate import MATERIAL_TYPES, SYSTEM, build_prompt, revise_material
+from generate import MATERIAL_TYPES, SYSTEM, build_prompt, check_material, revise_material
 from llm_client import generate as llm_generate
 from llm_client import is_configured
 from notion_save import is_configured as notion_configured
 from notion_save import page_title, save_material
+from search import load_embedding_index, parse_picks, search_standards
 
 TOP_K = 5
 
@@ -47,45 +48,7 @@ def load_by_type():
     return load_all_by_type()
 
 
-@st.cache_resource(show_spinner="임베딩 인덱스를 읽는 중...")
-def load_index():
-    """인덱스나 임베딩 의존성(torch)이 없으면 None. BM25만으로도 검색은 된다."""
-    try:
-        from embedding_search import EmbeddingIndex
-
-        return EmbeddingIndex()
-    except (FileNotFoundError, ImportError):
-        return None
-
-
-def search(topic: str, scoped: list[dict]) -> list[tuple[dict, float]]:
-    index = load_index()
-    if index is None:
-        from keyword_search import keyword_search
-
-        return [(r, s) for r, s, _ in keyword_search(topic, scoped, top_k=TOP_K)]
-    from hybrid_search import hybrid_search
-
-    return hybrid_search(topic, scoped, index, top_k=TOP_K)
-
-
-def course_context(school_level: str, subject: str, picked: list[dict]) -> dict:
-    """선택한 성취기준들의 과정마다 맥락을 가져와 합친다 (같은 문서는 한 번만)."""
-    merged: dict[str, list[dict]] = {}
-    for course in dict.fromkeys(r["course"] for r in picked):
-        for doc_type, docs in get_course_context(
-            load_by_type(), school_level, subject, course
-        ).items():
-            have = merged.setdefault(doc_type, [])
-            seen = {d["_id"] for d in have}
-            have += [d for d in docs if d["_id"] not in seen]
-    return merged
-
-
-def parse_picks(text: str, n: int) -> list[int]:
-    """"1, 3번" -> [0, 2]. 범위 밖 숫자는 버린다."""
-    nums = [int(x) for x in re.findall(r"\d+", text)]
-    return list(dict.fromkeys(i - 1 for i in nums if 1 <= i <= n))
+load_index = st.cache_resource(show_spinner="임베딩 인덱스를 읽는 중...")(load_embedding_index)
 
 
 def eul(word: str) -> str:
@@ -98,8 +61,17 @@ def say(role: str, content: str) -> None:
     st.session_state.messages.append({"role": role, "content": content})
 
 
+def say_material(material: str, picked: list[dict], tail: str) -> None:
+    """자료를 보여주고, 자동 점검에 걸린 게 있으면 안내 앞에 붙인다."""
+    say("assistant", material)
+    problems = check_material(material, picked)
+    if problems:
+        tail = "⚠️ 자동 점검: " + " / ".join(problems) + "\n\n" + tail
+    say("assistant", tail)
+
+
 def reset() -> None:
-    for key in ("messages", "stage", "hits", "topic", "prompt", "material"):
+    for key in ("messages", "stage", "hits", "topic", "prompt", "material", "picked"):
         st.session_state.pop(key, None)
 
 
@@ -139,7 +111,7 @@ st.session_state.setdefault("stage", "topic")
 if not st.session_state.messages:
     say(
         "assistant",
-        f"**{school_level} · {subject}" + (f" · {course}" if course else "")
+        f"**{school_level} · {subject}" + (f" · {course}" if course and course != subject else "")
         + f"** {eul(material_type)} 만들게요. 수업 주제를 알려주세요.\n\n"
         "예: 개발과 환경 보전을 둘러싼 갈등",
     )
@@ -155,7 +127,7 @@ if not is_configured():
 
 placeholder = {
     "topic": "수업 주제를 입력하세요",
-    "pick": "근거로 쓸 번호를 입력하세요 (예: 1, 3) — 숫자 없이 쓰면 새 주제로 검색",
+    "pick": "근거로 쓸 번호를 입력하세요 (예: 1, 3) — 다른 말을 쓰면 새 주제로 검색",
     "revise": "고칠 내용을 말해 주세요 (예: 2차시로 줄이고 활동지를 더 쉽게)",
 }[st.session_state.stage]
 
@@ -204,7 +176,9 @@ if stage == "revise":
             st.session_state.material = revise_material(
                 st.session_state.prompt, st.session_state.material, user_text
             )
-            say("assistant", st.session_state.material)
+            say_material(
+                st.session_state.material, st.session_state.picked, "더 고칠 부분이 있으면 말해 주세요."
+            )
         except Exception as exc:
             say("assistant", f"수정에 실패했습니다: {exc}")
 
@@ -213,29 +187,31 @@ elif stage == "pick" and picks:
     prompt = build_prompt(
         school_level=school_level,
         subject=subject,
-        course=course or (picked[0]["course"] if len({r["course"] for r in picked}) == 1 else None),
+        course=course or single_course(picked),
         topic=st.session_state.topic,
         material_type=material_type,
         standards=picked,
-        bundle=course_context(school_level, subject, picked),
+        bundle=get_context_for_standards(load_by_type(), school_level, subject, picked),
     )
     with st.spinner(f"{eul(material_type)} 만드는 중... (30초 안팎)"):
         try:
             st.session_state.material = llm_generate(prompt, system=SYSTEM)
             st.session_state.prompt = prompt
+            st.session_state.picked = picked
             st.session_state.stage = "revise"
             codes = ", ".join(r["code"] for r in picked)
-            say("assistant", st.session_state.material)
-            say("assistant", f"근거: {codes}\n\n고칠 부분이 있으면 말해 주세요.")
+            say_material(
+                st.session_state.material, picked, f"근거: {codes}\n\n고칠 부분이 있으면 말해 주세요."
+            )
         except Exception as exc:
             say("assistant", f"생성에 실패했습니다: {exc}")
 
 else:
-    # topic 단계, 또는 pick 단계에서 숫자 없이 입력 -> 새 주제로 검색
+    # topic 단계, 또는 pick 단계에서 번호가 아닌 입력 -> 새 주제로 검색
     topic = user_text.strip()
     scoped = filter_by_slots(records, school_level=school_level, subject=subject, course=course)
     with st.spinner(f"후보 {len(scoped)}건에서 검색 중..."):
-        hits = search(topic, scoped) if scoped else []
+        hits = search_standards(topic, scoped, load_index(), top_k=TOP_K) if scoped else []
     if not hits:
         say(
             "assistant",
