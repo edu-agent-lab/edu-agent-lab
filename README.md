@@ -47,7 +47,7 @@ streamlit run chat.py
 | `.env` | 필요한 곳 |
 |---|---|
 | `OPENAI_API_KEY` | 자료 생성, Notion 검색의 분류·요약. 없어도 성취기준 검색은 된다 |
-| `OPENAI_MODEL` | 비우면 `gpt-6.1-terra` |
+| `OPENAI_MODEL` | 비우면 `gpt-4o-mini` (2027-01-14 종료 예정, 대체 모델 `gpt-6-luna`) |
 | `NOTION_TOKEN` | Notion 검색·저장. Node.js(`npx`)도 필요하다 |
 
 > **`.env`에 `OPENAI_MODEL=gpt-5-mini`가 남아 있다면 비우세요.** 2026-12-11에 종료된 모델이라 생성이

@@ -22,8 +22,9 @@ from dotenv import load_dotenv
 # .env는 저장소 루트에 하나만 둔다 (앱마다 두면 키를 여러 벌 관리해야 한다).
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-# gpt-5-mini는 2026-12-11에 종료됐고(호출하면 404), OpenAI가 지정한 대체 모델이다.
-DEFAULT_MODEL = "gpt-6.1-terra"
+# gpt-5-mini가 2026-12-11에 종료돼 옮겨왔다. 이 모델도 2027-01-14에 종료된다
+# (OpenAI 지정 대체: gpt-6-luna). 그 전에 바꿔야 한다.
+DEFAULT_MODEL = "gpt-4o-mini"
 
 MAX_ATTEMPTS = 3
 _BASE_DELAY = 0.5
