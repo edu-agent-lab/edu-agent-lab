@@ -1,4 +1,4 @@
-# topic-retrieval — NCIC 성취기준 검색 + 수업자료 생성 (프로젝트 2)
+# topic-retrieval — NCIC 성취기준 검색 + 수업자료 생성
 
 학년/과목/주제를 주면 `ncic-crawler`가 만든 `ncic_2022_rag.jsonl`(9,939건)에서
 관련 성취기준을 찾고, 고른 성취기준으로 수업자료를 생성한다. 검색 진입점은
