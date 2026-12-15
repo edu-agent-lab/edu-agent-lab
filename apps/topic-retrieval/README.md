@@ -1,12 +1,23 @@
-# topic-retrieval — NCIC 성취기준 검색 (프로젝트 2의 Retrieval 파트)
+# topic-retrieval — NCIC 성취기준 검색 + 수업자료 생성 (프로젝트 2)
 
 학년/과목/주제를 주면 `ncic-crawler`가 만든 `ncic_2022_rag.jsonl`(9,939건)에서
-관련 성취기준을 찾는다. 에이전트에서 `search_standards(school_level, subject, topic)`
-도구로 쓰일 부분이다.
+관련 성취기준을 찾고, 고른 성취기준으로 수업자료를 생성한다. 검색 진입점은
+`search.search_standards()` 하나이고 화면·CLI가 모두 이걸 쓴다 — 에이전트 도구로 붙일 자리다.
 
-**골든셋 38건 기준 Top-1 8/10 · R@3 0.92 · R@10 0.97 · 통과 33/38.**
+**공식 골든셋 19/19, 방식 비교용 케이스 14/19 (deferred 3건 제외).**
 어느 방식을 왜 골랐는지는 [`docs/topic-retrieval/evaluation.md`](../../docs/topic-retrieval/evaluation.md),
 데이터 특성과 필터 설계는 [`data-notes.md`](../../docs/topic-retrieval/data-notes.md).
+
+| 파일 | 역할 |
+|---|---|
+| `chat.py` / `app.py` | 대화형 화면 / 한 화면에서 검색·생성 |
+| `search.py` | 검색 진입점 `search_standards`, 번호 선택 해석 `parse_picks`, CLI |
+| `hybrid_search.py` · `keyword_search.py` · `embedding_search.py` | 결합 · BM25 · dense |
+| `data_loader.py` | 데이터 로드, 슬롯 필터, 드롭다운 선택지 |
+| `context_bundle.py` · `content_areas.py` | 고른 성취기준의 과목 맥락 조회 · 내용 체계에서 관련 영역만 추출 |
+| `generate.py` | 프롬프트, 생성·수정, 자동 점검 `check_material` |
+| `notion_save.py` · `llm_client.py` | Notion 저장 · OpenAI 호출 |
+| `build_index.py` · `eval.py` · `test_rules.py` | 인덱스 생성 · 검색 평가 · 규칙 점검 |
 
 ## 검색 방식
 
@@ -55,6 +66,8 @@ python build_index.py  # 성취기준 전체(5700여건)를 한 번 임베딩해
 streamlit run app.py
 ```
 
+![검색 결과에서 근거로 쓸 성취기준을 체크한다](../../docs/topic-retrieval/images/app-search.png)
+
 슬롯을 자연어에서 뽑지 않는 이유: 선택지가 데이터에서 그대로 나오고(학교급 3개, 과목
 11~15개, 과정은 초·중 1개 / 고등학교 최대 19개) 고를 수 있는 규모다. 그리고 슬롯은
 "비슷하면 통과"가 아니라 맞거나 틀린 조건이라, 추출이 틀리면 엉뚱한 학교급 성취기준으로
@@ -64,8 +77,8 @@ streamlit run app.py
 특수교육·전문교과·계열선택 과목은 기본 제외다(전체의 57%, 성격이 다르다). 사이드바
 체크박스로 켤 수 있다.
 
-검색 결과 아래에 그 과정의 **성격·목표·내용 체계·교수학습 및 평가**를 함께 펼쳐 보여준다
-(`context_bundle`). 수업계획안을 만들 때 LLM에 넘길 근거가 여기 모여 있다.
+검색 결과 아래에 고른 성취기준이 속한 과정의 **성격·목표·내용 체계·교수학습 및 평가**를 함께 펼쳐 보여준다
+(`context_bundle`). 자료를 만들 때 LLM에 함께 넘기는 내용이다.
 
 **대화 화면 (멀티턴)** — 슬롯은 같은 드롭다운, 그 뒤는 채팅으로 진행한다.
 
@@ -73,9 +86,12 @@ streamlit run app.py
 streamlit run chat.py
 ```
 
+![주제를 말하면 성취기준 후보를 번호로 보여준다](../../docs/topic-retrieval/images/chat-pick.png)
+
 주제 입력 -> 성취기준 검색 -> 번호로 선택("1, 3") -> 생성 -> 수정 요청 반복("1차시로
 줄이고 활동지를 더 쉽게"). 대화가 맡는 건 주제와 생성 후 수정뿐이고 슬롯은 위 이유로
-드롭다운이다. 성취기준 선택도 LLM을 거치지 않고 메시지의 숫자만 읽는다. 수정할 때는
+드롭다운이다. 성취기준 선택도 LLM을 거치지 않고 규칙으로 읽는다 —
+"1, 3"이나 "2번으로 해줘"는 선택이고, "3·1 운동"처럼 숫자가 든 다른 말은 새 주제로 검색한다. 수정할 때는
 [처음 프롬프트, 최신 자료, 이번 요청]만 넘겨서(`generate.revise_material`) 근거 성취기준과
 맥락을 유지하면서 프롬프트가 버전마다 불어나지 않게 한다.
 
@@ -94,23 +110,38 @@ python search.py --school_level 고등학교 --subject 사회 \
 
 ## 평가
 
+### 검색
+
 ```bash
-python eval.py              # 기본 구성
-python eval.py --compare    # 단계별(filter/bm25/embed/hybrid) + 결합 방식 비교
-python eval.py --case nr-topic-01 -v
+python eval.py                            # 공식 골든셋 (19건)
+python eval.py --compare                  # 단계별(filter/bm25/embed/hybrid) + 결합 방식 비교
+python eval.py --golden method --compare  # 방식 비교용 케이스 (22건)
+python eval.py --golden method --case nr-topic-01 -v
 ```
 
-골든셋 38건(`docs/topic-retrieval/golden-set.jsonl`). 두 구현의 케이스를 병합했고
-출처를 접두사로 구분한다 — `tr-*`(course까지 좁힌 단일 정답), `nr-*`(복수 정답,
-must_not/0건/어휘불일치, 특수교육 포함).
+케이스셋이 둘이다. 공식 골든셋(`golden-set.jsonl`)은 course까지 좁힌 단일 정답이라
+방식 간 차이를 거의 못 가른다. 방식 선정은 `method-comparison-cases.jsonl`(`nr-*`, 복수 정답·
+must_not·0건·어휘불일치·특수교육 포함)로 했다. 자세한 건 `evaluation.md`.
 
 지표는 recall@3/@10, MRR, Top-1, 메타(필터 누수), 노이즈(must_not)다. 통과 조건은
 "정답 전부 Top-10 + 노이즈 0 + Top-1 맞음 + 메타 1.00"이다.
 
+### 생성 — 자동 점검
+
+정답이 없는 산출물이라 "좋은 자료인가"는 사람이 본다. 대신 **어기면 안 되는 것**은
+생성·수정할 때마다 `generate.check_material`이 결정적으로 확인하고, 걸리면 화면에 경고를 띄운다.
+
+- 8개 항목 헤딩이 다 있는가
+- 고르지 않은 성취기준 코드를 인용하지 않았는가 (코드 패턴은 데이터의 5,288종 전부로 검증)
+
+```bash
+python test_rules.py   # 자동 점검과 번호 선택 해석. LLM·인덱스 불필요
+```
+
 ## 아직 안 한 것 / 다음에 볼 것
 
-- **LLM 연결**: 검색 결과(Top-5의 `code`/`content`/`explanation`)와 과목 맥락을
-  프롬프트로 넘겨 수업계획안을 생성하는 부분. 화면에 맥락까지 모아뒀으니 그대로 쓰면 된다
+- 생성 품질의 나머지(배경 읽기 자료가 근거 밖 사실을 넣었는가 등): 결정적으로 못 보는 부분이라
+  체크리스트 + LLM 판정이 필요하다
 - `grade_band` 필터: 표기가 4종으로 깨져 있어 정규화 선행 필요 (data-notes.md 참고)
 - 서술 문서(purpose_goals/content_system/teaching_assessment) 인덱스:
   골든셋에 `deferred` 케이스 3건을 남겨뒀다. 벡터 파일 1개 + 도구 1개면 켤 수 있다
