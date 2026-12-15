@@ -196,7 +196,7 @@ LLM을 부르지 않는다. 필요한 정보(자료 유형, 과목, 날짜, 요�
 | 프론트엔드 | Streamlit | 검색창+리스트만 필요해 빠른 구현 우선 |
 | 백엔드 | Python 3.10 | |
 | MCP 클라이언트 | `mcp` SDK (stdio) | 로컬 서버(`@notionhq/notion-mcp-server`), Day1 실측으로 결정 |
-| LLM | OpenAI gpt-5-mini | 가이드 초안(Claude API) → CLOVA Studio → 현재. 경위는 아래 |
+| LLM | OpenAI gpt-6.1-terra | 가이드 초안(Claude API) → CLOVA Studio → gpt-5-mini(2026-12-11 종료) → 현재. 경위는 아래 |
 
 **LLM 제공자 결정 경위**
 

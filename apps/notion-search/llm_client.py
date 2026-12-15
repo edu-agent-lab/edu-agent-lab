@@ -22,9 +22,8 @@ from retry import MAX_ATTEMPTS, backoff_delay
 # .env는 저장소 루트에 하나만 둔다 (앱마다 두면 키를 여러 벌 관리해야 한다).
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-# 분류·요약 둘 다 가벼운 작업이라 mini로 충분하다. 골든셋 한 번 도는 데
-# 입력 5만 / 출력 3천 토큰 수준이라 실행당 30원이 안 된다.
-DEFAULT_MODEL = "gpt-5-mini"
+# gpt-5-mini는 2026-12-11에 종료됐고(호출하면 404), OpenAI가 지정한 대체 모델이다.
+DEFAULT_MODEL = "gpt-6.1-terra"
 
 
 @lru_cache(maxsize=1)
@@ -46,12 +45,12 @@ def _sampling_kwargs(model: str) -> dict[str, object]:
     """모델이 받아주는 샘플링 인자만 골라 넘긴다.
 
     원래 이 자리에는 temperature=0이 있었다. 분류 결과가 매 호출마다 달라지면
-    골든셋 점수를 신뢰할 수 없어서였다. 그런데 GPT-5 계열은 temperature가
+    골든셋 점수를 신뢰할 수 없어서였다. 그런데 GPT-5 계열부터는 temperature가
     1로 고정이고 다른 값을 넘기면 400이 난다. 재현성은 프롬프트와 후처리
     (query_classifier의 필드 우선 판정, _leftover_keyword)로 받치고 있으니
     지원하는 모델에서만 0을 넘긴다.
     """
-    if model.startswith(("gpt-5", "o1", "o3", "o4")):
+    if model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):
         return {}
     return {"temperature": 0}
 
