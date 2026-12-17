@@ -1,48 +1,108 @@
 # edu-agent-lab
 
-교사의 수업 준비를 돕는 AI 에이전트 서비스를 만들어가는 과정을 담은 저장소입니다. MCP로
-외부 서비스를 다루는 법부터 시작해, 이를 하나의 에이전트로 통합하는 것까지 단계적으로
-진행합니다.
+수업 주제를 말하면 관련 **국가교육과정 성취기준**을 찾아 주고, 교사가 고른 성취기준을 근거로
+수업계획안·활동지·퀴즈·토론 자료를 만드는 교사용 AI 에이전트입니다.
 
-## 프로젝트 구성
+![고른 성취기준을 근거로 만든 토론 자료의 쟁점 부분](docs/topic-retrieval/images/chat-material.png)
 
-| 단계 | 프로젝트 | 내용 | 상태 |
-|---|---|---|---|
-| 1 | [Notion 페이지 검색 및 요약](apps/notion-search) | MCP 클라이언트를 직접 구현해 Notion 팀스페이스에서 자연어 질의로 페이지를 검색·요약 | 완료 |
-| 2 | AI 챗봇 기반 수업계획안 생성 | 멀티턴으로 요구를 수집해 수업계획안을 만들고, **NCIC 교육과정 성취기준으로 근거를 검증**한 뒤 Notion에 저장 | 진행 중 |
-| 종합 | AI 기반 수업 활동 에이전트 서비스 | 여러 외부 서비스를 엮어 다양한 수업자료를 생성하는 에이전트로 통합 | 예정 |
+## 문제 정의
+
+수업자료는 성취기준에 근거해야 하는데, LLM에게 "토론 자료 만들어줘"라고만 하면 다음 문제가 생깁니다.
+
+| 문제 | 해결 |
+|---|---|
+| LLM이 성취기준 코드나 문장을 **지어내도** 교사가 알아채기 어렵다 | NCIC 원문에서 검색한 성취기준만 쓰고, 근거는 교사가 직접 고른다. 생성 결과에 다른 코드가 섞이면 경고한다 |
+| 성취기준이 **5,789건**이라 주제에 맞는 것을 찾기 어렵고, 교사의 말과 원문 표현도 다르다 ("환경 보전" / "환경 보존") | 학교급·과목으로 좁힌 뒤 키워드 검색과 의미 검색을 함께 쓴다 |
+| 학교급이나 과목을 **잘못 알아들어도** 결과만 보고는 알기 어렵다 | 대화에서 추측하지 않고 드롭다운으로 받는다 |
+| 생성할 때마다 **구성이 달라져** 바로 쓰기 어렵다 | 8개 항목으로 고정하고, 빠진 항목이 있으면 경고한다 |
+
+## 파이프라인
+
+```mermaid
+flowchart TD
+    subgraph prep["데이터 준비 (한 번만)"]
+        A["NCIC 교육과정 크롤링<br/>9,939건"] --> B["성취기준 5,789건<br/>임베딩 인덱스"]
+        A --> C["과목 맥락<br/>성격·목표<br/>내용 체계<br/>교수·학습 및 평가"]
+    end
+
+    U["교사 입력<br/>학교급·과목·자료 유형<br/>+ 수업 주제"] --> F["1. 슬롯 필터<br/>학교급·과목 일치"]
+    B --> F
+    F --> H["2. 하이브리드 검색<br/>BM25 + 0.5 × 임베딩 유사도"]
+    H -->|"키워드가 하나도 안 맞음"| N["관련 성취기준 없음"]
+    H -->|"상위 5건"| P["3. 교사가 선택<br/>근거로 쓸 성취기준"]
+    P --> G["4. LLM 생성<br/>성취기준 + 과목 맥락"]
+    C --> G
+    G --> K["5. 자동 점검<br/>항목 누락<br/>고르지 않은 코드 인용"]
+    K --> R["6. 대화로 수정"]
+    R --> K
+    K --> O["마크다운 다운로드 / Notion 저장"]
+```
+
+**1–2. 검색.** 학교급과 과목으로 후보를 줄인 다음, BM25로 순위를 매기고 임베딩 유사도로 보정합니다.
+키워드가 하나도 맞지 않으면 억지로 추천하지 않고 "없음"으로 답합니다.
+
+**3. 선택.** 대화에서 "1, 3"처럼 번호로 고릅니다. 이 단계에는 LLM이 관여하지 않습니다.
+
+![주제를 입력하면 성취기준 후보를 번호로 보여준다](docs/topic-retrieval/images/chat-pick.png)
+
+**4–5. 생성과 점검.** 고른 성취기준의 해설과 과목 맥락을 함께 넘깁니다. 결과는 규칙으로 점검하며,
+걸리면 경고와 함께 자료를 보여주고 판단은 교사에게 맡깁니다.
+
+**6. 수정.** "1차시로 줄이고 활동지를 더 쉽게"처럼 말하면 근거를 유지한 채 고치고, 다시 점검합니다.
+
+## 성능
+
+| 평가 | 결과 |
+|---|---|
+| 성취기준 검색: 공식 골든셋 | 19/19 |
+| 성취기준 검색: 어려운 케이스 (복수 정답, 정답 없음, 표현 불일치 등) | 14/19 |
+| Notion 자료 검색 골든셋 | 21/21 |
+| 자료 생성 8회 + 수정 1회의 자동 점검 (주제 1개, `gpt-6-luna`) | 위반 0건 |
+
+자동 점검은 형식과 성취기준 인용만 봅니다. **내용이 정확하고 충실한지는 아직 체계적으로 평가하지
+않았으니**, 수업에 쓰기 전에 검토가 필요합니다.
+
+## 시작하기
+
+```bash
+git clone https://github.com/edu-agent-lab/edu-agent-lab.git
+cd edu-agent-lab
+cp .env.example .env          # 키 입력. 모든 앱이 이 파일 하나를 읽는다
+
+cd apps/topic-retrieval
+pip install -r requirements.txt
+python build_index.py         # 최초 1회. 임베딩 모델(1GB대)을 받아 인덱스를 만든다
+streamlit run chat.py
+```
+
+`build_index.py`를 건너뛰면 임베딩 없이 키워드 검색만으로 동작합니다.
+
+| `.env` | 필요한 곳 |
+|---|---|
+| `OPENAI_API_KEY` | 자료 생성, Notion 검색의 분류·요약. 없어도 성취기준 검색은 된다 |
+| `OPENAI_MODEL` | 비우면 `gpt-6-luna` |
+| `NOTION_TOKEN` | Notion 검색·저장. Node.js(`npx`)도 필요하다 |
+
+> `.env`에 `OPENAI_MODEL=gpt-5-mini`가 남아 있다면 비우세요. 2026-12-11에 종료된 모델이라 생성이
+> 실패합니다.
 
 ## 저장소 구조
 
-```
-edu-agent-lab/
-├── apps/
-│   ├── notion-search/     프로젝트 1. Notion 자료 검색·요약 (Streamlit)
-│   ├── ncic-crawler/      NCIC 교육과정 크롤러 -> ncic_2022_rag.jsonl (9,939건)
-│   └── topic-retrieval/   프로젝트 2의 Retrieval 파트. 성취기준 검색 (슬롯 필터 + BM25 + 임베딩)
-└── docs/
-    ├── notion-search/     프로젝트 1 설계·평가 문서, 골든셋
-    └── topic-retrieval/   검색 방식 선정 근거, 데이터 특성, 골든셋, 프로젝트 2 전략 문서
-```
+| 폴더 | 내용 |
+|---|---|
+| [`apps/topic-retrieval`](apps/topic-retrieval) | 위 파이프라인의 검색·생성. 대화 화면 `chat.py`, 한 화면 버전 `app.py` |
+| [`apps/ncic-crawler`](apps/ncic-crawler) | NCIC 크롤러. 수집 결과가 저장소에 있어 다시 돌릴 필요는 없다 |
+| [`apps/notion-search`](apps/notion-search) | Notion에 쌓인 기존 수업 자료를 자연어로 검색·요약하는 별도 앱. 아직 위 파이프라인과 연결되지 않았다 |
+| [`docs`](docs) | 설계, 평가, 골든셋, 생성 샘플 |
 
-각 폴더의 README에 실행 방법과 설계 결정이 적혀 있습니다.
+## 남은 일
 
-## 프로젝트 2 진행 상황
+- 생성 내용의 정확성·충실도 평가 기준 만들기
+- 기존 자료 검색(`notion-search`)과 자료 생성을 하나의 에이전트로 연결
 
-[전략 문서](docs/topic-retrieval/rag-strategy.html)(분업·개발 순서·평가 계획)의 RAG 파이프라인 기준:
+## 더 읽을거리
 
-| 단계 | 담당 | 상태 |
-|---|---|---|
-| NCIC 자료 수집 · 전처리 | 크롤러 | 완료 (9,939건, doc_type 4종) |
-| Indexing (Chunking · Embedding) | — | 완료. 성취기준은 원문이 한 문장 단위라 chunking 없이 레코드 = chunk |
-| Query 전처리 (슬롯 추출) | — | 드롭다운으로 대체. 추출이 틀리면 사용자가 모르기 때문에 화면에서 직접 고른다. 에이전트에서는 LLM이 tool 인자로 채운다 |
-| Keyword Search (BM25) | — | 완료. 문자 2-gram + 후보군 기준 IDF |
-| Vector Search (dense) | — | 완료. `dragonkue/BGE-m3-ko` |
-| Hybrid Search | — | 완료. BM25 주력 + dense 0.5 가산, BM25 0건 게이트 |
-| RAG 평가 | — | 완료. 골든셋 19/19, 방식 비교 문서화 |
-| LLM Context 구성 · 생성 | — | 완료. 성취기준(해설·고려사항) + 과목 맥락 3종, 내용 체계는 관련 영역만. 출력은 8개 항목 고정 ([`generation-notes.md`](docs/topic-retrieval/generation-notes.md)) |
-| 멀티턴 챗봇 · Notion 저장 | — | 완료. `chat.py` — 주제 입력 -> 성취기준 번호 선택 -> 생성 -> 대화로 수정 -> Notion 저장 |
-| 생성 품질 평가 | — | **미완**. 정답이 없는 산출물이라 체크리스트가 필요하다 |
-
-근거와 측정값: [`docs/topic-retrieval/evaluation.md`](docs/topic-retrieval/evaluation.md),
-데이터 특성: [`docs/topic-retrieval/data-notes.md`](docs/topic-retrieval/data-notes.md)
+- [검색 방식 비교와 선정 근거](docs/topic-retrieval/evaluation.md)
+- [NCIC 데이터 특성과 필터 설계](docs/topic-retrieval/data-notes.md)
+- [생성 프롬프트와 모델 비교](docs/topic-retrieval/generation-notes.md)
+- [생성 샘플 4종](docs/topic-retrieval/samples) (이전 모델 `gpt-5-mini`로 생성)

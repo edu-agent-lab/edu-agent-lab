@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import re
+
 from content_areas import relevant_areas
 from llm_client import chat, generate
 
@@ -198,6 +200,41 @@ def build_prompt(
 def generate_material(**kwargs) -> str:
     """build_prompt와 같은 인자를 받아 자료 본문을 돌려준다."""
     return generate(build_prompt(**kwargs), system=SYSTEM)
+
+
+# 성취기준 코드 모양: "9사(지리)12-02", "10공수1-01-01", "12미적Ⅱ-03-02", "4사01–01"(en dash).
+# 데이터의 코드 5,288종이 전부 맞는다. 괄호는 "(지리)"처럼 닫힌 것만 받는다 — 느슨하게 두면
+# 수업 흐름의 "2차시(10-15분)" 같은 시간 배분이 코드로 잡힌다.
+CODE_PATTERN = re.compile(
+    r"(?<!\d)\d{1,2}[가-힣A-Za-zⅠ-Ⅳ·]+(?:\([가-힣·]+\))?"
+    r"(?:\d{2}[-–]\d{2}|\d?[-–]\d{2}[-–]\d{2})(?!\d)"
+)
+
+
+def check_material(material: str, standards: list[dict]) -> list[str]:
+    """생성 결과가 프롬프트의 약속을 지켰는지 본다. 문제를 문장 목록으로, 없으면 [].
+
+    LLM 판정 없이 결정적으로 볼 수 있는 것만 본다 — 정답이 없는 산출물이라 "좋은 자료인지"는
+    사람이 보고, 여기서는 **어기면 안 되는 것**만 잡는다:
+
+    - 8개 항목 헤딩이 다 있는가 ("## 3. 배경 읽기 자료"처럼 번호가 붙어도 인정)
+    - 고르지 않은 성취기준 코드를 인용하지 않았는가 (근거 검증이 이 도구의 목적이다)
+    """
+    headings = {
+        re.sub(r"^\d+\.\s*", "", h).strip()
+        for h in re.findall(r"(?m)^##\s+(.+?)\s*$", material)
+    }
+    problems = []
+    missing = [s for s in SECTIONS if s not in headings]
+    if missing:
+        problems.append("빠진 항목: " + ", ".join(missing))
+    # 원문 코드에 en dash가 섞여 있어(4사01–01) LLM이 하이픈으로 바꿔 써도 같은 코드로 본다.
+    allowed = {r["code"].replace("–", "-") for r in standards}
+    cited = {c.replace("–", "-") for c in CODE_PATTERN.findall(material)}
+    foreign = sorted(cited - allowed)
+    if foreign:
+        problems.append("고르지 않은 성취기준 코드 인용: " + ", ".join(foreign))
+    return problems
 
 
 REVISE = """위 자료를 아래 요청대로 고쳐서 **전체를 다시** 써라.
